@@ -43,6 +43,36 @@
         }
       },
       {
+        "value": "Listen",
+        "label": "Listen(port string) (result domain.FlowStepResult)",
+        "names": "Listen(port) result",
+        "types": "Listen(string) domain.FlowStepResult",
+        "description": "Function with 1 input(s) and 1 output(s)",
+        "method": {
+          "go_module": "github.com/kuetix/std-http",
+          "file_path": "modules/api/http/transitions/http.go",
+          "module_path": "modules",
+          "namespace": "api/http",
+          "class": "http",
+          "name": "Listen",
+          "receiver_type": "*httpTransitions",
+          "num_in": 1,
+          "num_out": 1,
+          "arg_types": [
+            "string"
+          ],
+          "return_types": [
+            "domain.FlowStepResult"
+          ],
+          "arg_names": [
+            "port"
+          ],
+          "return_names": [
+            "result"
+          ]
+        }
+      },
+      {
         "value": "WorkflowExecutor",
         "label": "WorkflowExecutor(workflowPath string, w http.ResponseWriter, r *http.Request, route map[string]interface{}) (result domain.FlowStepResult)",
         "names": "WorkflowExecutor(workflowPath, w, r, route) result",
@@ -207,6 +237,66 @@
         }
       },
       {
+        "value": "Listen",
+        "label": "Listen(port string) (result domain.FlowStepResult)",
+        "names": "Listen(port) result",
+        "types": "Listen(string) domain.FlowStepResult",
+        "description": "Function with 1 input(s) and 1 output(s)",
+        "method": {
+          "go_module": "github.com/kuetix/std-http",
+          "file_path": "modules/api/http/transitions/http.go",
+          "module_path": "modules",
+          "namespace": "api/http",
+          "class": "http",
+          "name": "Listen",
+          "receiver_type": "*httpTransitions",
+          "num_in": 1,
+          "num_out": 1,
+          "arg_types": [
+            "string"
+          ],
+          "return_types": [
+            "domain.FlowStepResult"
+          ],
+          "arg_names": [
+            "port"
+          ],
+          "return_names": [
+            "result"
+          ]
+        }
+      },
+      {
+        "value": "Serve",
+        "label": "Serve(listener string) (result domain.FlowStepResult)",
+        "names": "Serve(listener) result",
+        "types": "Serve(string) domain.FlowStepResult",
+        "description": "Function with 1 input(s) and 1 output(s)",
+        "method": {
+          "go_module": "github.com/kuetix/std-http",
+          "file_path": "modules/api/http/transitions/http.go",
+          "module_path": "modules",
+          "namespace": "api/http",
+          "class": "http",
+          "name": "Serve",
+          "receiver_type": "*httpTransitions",
+          "num_in": 1,
+          "num_out": 1,
+          "arg_types": [
+            "string"
+          ],
+          "return_types": [
+            "domain.FlowStepResult"
+          ],
+          "arg_names": [
+            "listener"
+          ],
+          "return_names": [
+            "result"
+          ]
+        }
+      },
+      {
         "value": "AFileResponse",
         "label": "AFileResponse(path string, contentType string, cacheControl string) (result domain.FlowStepResult)",
         "names": "AFileResponse(path, contentType, cacheControl) result",
@@ -272,6 +362,36 @@
             "version",
             "buildTime",
             "groups"
+          ],
+          "return_names": [
+            "result"
+          ]
+        }
+      },
+      {
+        "value": "Serve",
+        "label": "Serve(listener string) (result domain.FlowStepResult)",
+        "names": "Serve(listener) result",
+        "types": "Serve(string) domain.FlowStepResult",
+        "description": "Function with 1 input(s) and 1 output(s)",
+        "method": {
+          "go_module": "github.com/kuetix/std-http",
+          "file_path": "modules/api/http/transitions/http.go",
+          "module_path": "modules",
+          "namespace": "api/http",
+          "class": "http",
+          "name": "Serve",
+          "receiver_type": "*httpTransitions",
+          "num_in": 1,
+          "num_out": 1,
+          "arg_types": [
+            "string"
+          ],
+          "return_types": [
+            "domain.FlowStepResult"
+          ],
+          "arg_names": [
+            "listener"
           ],
           "return_names": [
             "result"

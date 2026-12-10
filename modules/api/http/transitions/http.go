@@ -3,16 +3,14 @@ package transitions
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/kuetix/engine"
@@ -150,6 +148,11 @@ func (h *httpTransitions) WorkflowExecutor(workflowPath string, w http.ResponseW
 		Args:          options.Args,
 		Settings:      options.Settings,
 		Context:       context,
+		// Without these a route workflow can only be loaded from disk, so an
+		// application that embeds its workflows (a single static binary, a
+		// packaged broker) would serve nothing.
+		EmbedFS:         options.EmbedFS,
+		EmbedFSRootPath: options.EmbedFSRootPath,
 	})
 
 	var response *workflow.WorkerResponse
@@ -350,6 +353,7 @@ func (h *httpTransitions) SetupCORS(options map[string]interface{}) (r domain.Fl
 	//})
 	//
 	h.SetValue("CORS", c)
+	sharedCORS.Store(c) // visible to Serve when the CORS step ran as a separate bean
 	r.Success = true
 	r.Response = c
 	return
@@ -370,6 +374,7 @@ func (h *httpTransitions) SetupCORS(options map[string]interface{}) (r domain.Fl
 // services/common/response.Response(value: ..., statusCode: 404) terminal.
 func (h *httpTransitions) SetNotFoundWorkflow(workflowPath string) (result domain.FlowStepResult) {
 	h.notFoundWorkflow = workflowPath
+	sharedNotFound.Store(&workflowPath) // other instances (a container runs each bean on its own) see it too
 	result.Success = true
 	result.Response = map[string]interface{}{
 		"notFoundWorkflow": workflowPath,
@@ -405,7 +410,7 @@ func (h *httpTransitions) RegisterRoutes(modulesPath, workflowsPath, version, bu
 	// it when SetNotFoundWorkflow already ran (nothing to hand unmatched
 	// requests to otherwise) and no group already owns "/" itself -
 	// registering the same pattern twice panics.
-	if h.notFoundWorkflow != "" {
+	if h.notFound() != "" {
 		if _, exists := groups["/"]; !exists {
 			lastPath = "/"
 			http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -440,7 +445,11 @@ func (h *httpTransitions) checkRequests(groups map[string]interface{}) (int, err
 	for path, routes := range groups {
 		for _, route := range routes.([]interface{}) {
 			workflowName := route.(map[string]interface{})["workflow"].(string)
+			// same resolution WorkflowExecutor applies at request time
 			workflowNamePath := workflowName
+			if !strings.HasPrefix(workflowNamePath, "@") {
+				workflowNamePath = filepath.Join(h.workflowsPath, workflowNamePath)
+			}
 			f, err := h.Ctx.Engine.GetWorkflowFilePath(workflowNamePath)
 			if err != nil {
 				fmt.Println("Failed to get workflow file path:", err)
@@ -487,8 +496,8 @@ func (h *httpTransitions) handleRequestFunc(routes interface{}, path string) fun
 // url/qs/headers from, but $http.path/$http.method/$http.query are always
 // present in a workflow's context), otherwise the built-in plain 404.
 func (h *httpTransitions) respondNotFound(w http.ResponseWriter, r *http.Request) {
-	if h.notFoundWorkflow != "" {
-		h.WorkflowExecutor(h.notFoundWorkflow, w, r, map[string]interface{}{})
+	if nf := h.notFound(); nf != "" {
+		h.WorkflowExecutor(nf, w, r, map[string]interface{}{})
 		return
 	}
 	respondError(w, "No matching route found", http.StatusNotFound)
@@ -525,52 +534,84 @@ func (h *httpTransitions) StartServer(port string) (result domain.FlowStepResult
 	}
 	fmt.Printf("All endpoints are now executing WSL workflows!\n\n")
 
-	cRaw := h.GetValue("CORS")
-	c := cRaw.(*cors.Cors)
-
-	var handler http.Handler = c.Handler(http.DefaultServeMux)
-	handler = httplog.Middleware(handler) // no-op passthrough when disabled
-	if ServerHandlerWrapper != nil {
-		handler = ServerHandlerWrapper(handler)
+	handler, err := h.buildHandler()
+	if err != nil {
+		result.Success = false
+		result.Error = err
+		return
 	}
 
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           handler,
-		ReadHeaderTimeout: envDuration("HTTP_READ_HEADER_TIMEOUT", 10*time.Second),
-		ReadTimeout:       envDuration("HTTP_READ_TIMEOUT", 30*time.Second),
-		WriteTimeout:      envDuration("HTTP_WRITE_TIMEOUT", 60*time.Second),
-		IdleTimeout:       envDuration("HTTP_IDLE_TIMEOUT", 120*time.Second),
-		MaxHeaderBytes:    envInt("HTTP_MAX_HEADER_BYTES", 1<<20),
-	}
-
-	// Graceful shutdown: SIGINT/SIGTERM stops accepting new connections and
-	// drains in-flight requests, then ListenAndServe returns ErrServerClosed.
-	shutdownDone := make(chan struct{})
-	go func() {
-		sig := make(chan os.Signal, 1)
-		signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
-		<-sig
-		fmt.Println("\nShutting down HTTP server (draining in-flight requests)...")
-		ctx, cancel := context.WithTimeout(context.Background(), envDuration("HTTP_SHUTDOWN_TIMEOUT", 20*time.Second))
-		defer cancel()
-		if err := srv.Shutdown(ctx); err != nil {
-			fmt.Printf("HTTP server shutdown error: %v\n", err)
-		}
-		httplog.Close()
-		close(shutdownDone)
-	}()
-
-	err := srv.ListenAndServe()
-	if err != nil && !errors.Is(err, http.ErrServerClosed) {
+	srv := newHTTPServer(addr, handler)
+	if err := listenAndServe(context.Background(), srv); err != nil {
 		result.Success = false
 		result.Error = fmt.Errorf("failed to start server: %w", err)
 		return
 	}
-	if errors.Is(err, http.ErrServerClosed) {
-		<-shutdownDone
+
+	result.Success = true
+	return
+}
+
+// Listen binds a TCP listener on the given port and returns its address as the
+// step response (the handle Serve takes). Port "0" picks a free port.
+func (h *httpTransitions) Listen(port string) (result domain.FlowStepResult) {
+	httplog.Init()
+	httplog.WrapDefaultTransport()
+
+	ln, err := net.Listen("tcp", fmt.Sprintf(":%s", port))
+	if err != nil {
+		result.Success = false
+		result.Error = fmt.Errorf("failed to listen on :%s: %w", port, err)
+		return
+	}
+	addr := ln.Addr().String()
+	listenersMu.Lock()
+	listeners[addr] = ln
+	listenersMu.Unlock()
+
+	fmt.Printf("\nListening on %s\n", addr)
+	result.Success = true
+	result.Response = addr
+	return
+}
+
+// Serve serves HTTP on a listener created by Listen until the engine's
+// application context is cancelled or SIGINT/SIGTERM arrives, then drains
+// in-flight requests (HTTP_SHUTDOWN_TIMEOUT) and returns successfully. It
+// fails if the server stops for any other reason.
+func (h *httpTransitions) Serve(listener string) (result domain.FlowStepResult) {
+	listenersMu.Lock()
+	ln, ok := listeners[listener]
+	delete(listeners, listener)
+	listenersMu.Unlock()
+	if !ok {
+		result.Success = false
+		result.Error = fmt.Errorf("no listener %q: run Listen first (each listener can be served once)", listener)
+		return
 	}
 
+	handler, err := h.buildHandler()
+	if err != nil {
+		_ = ln.Close()
+		result.Success = false
+		result.Error = err
+		return
+	}
+
+	ctx := context.Background()
+	if s := h.GetSession(); s != nil && s.Engine != nil {
+		if c := s.Engine.ApplicationContext(); c != nil {
+			ctx = c
+		}
+	}
+	if httplog.Enabled() {
+		fmt.Printf("HTTP transaction logging: enabled\n")
+	}
+	if err := serveListener(ctx, newHTTPServer(listener, handler), ln); err != nil {
+		result.Success = false
+		result.Error = fmt.Errorf("server stopped: %w", err)
+		return
+	}
 	result.Success = true
 	return
 }
